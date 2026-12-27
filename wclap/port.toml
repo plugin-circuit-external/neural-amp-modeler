@@ -1,0 +1,91 @@
+title = "Neural Amp Modeler"
+description = "Plays neural models of amplifiers, pedals and cabinets, with noise gate, equaliser and cabinet impulse responses"
+authors = ["Steven Atkinson"]
+license = "MIT"
+homepage = "https://www.neuralampmodeler.com"
+own = ["NeuralAmpModeler/installer/ThirdPartyNotices.txt"]
+
+[upstream]
+repository = "https://github.com/sdatkinson/NeuralAmpModelerPlugin"
+commit = "698c4e2f8ebb20da65229d3ebdcbd54efb4e6561"
+changes = "Built for WebAssembly, with the editor as a separate web module. Models and cabinets are saved with the session."
+
+# Statement in the source: "this file and only this file can be used in an MIT/BSD context"
+[[component]]
+name = "Lanczos resampler of sst-basic-blocks and iPlug2"
+license = "MIT AND Zlib"
+url = "https://github.com/surge-synthesizer/sst-basic-blocks"
+copyright = ["Copyright 2023, Paul Walker", "Copyright (C) the iPlug 2 Developers"]
+paths = ["AudioDSPTools/dsp/ResamplingContainer/ResamplingContainer.h", "AudioDSPTools/dsp/ResamplingContainer/Dependencies/LanczosResampler.h"]
+notice = ["wclap/licenses/LanczosResampler.txt"]
+
+[[component]]
+name = "WDL"
+license = "Zlib"
+url = "https://www.cockos.com/wdl"
+copyright = ["Copyright (C) 2005 and later, Cockos Incorporated"]
+paths = ["iPlug2/WDL", "AudioDSPTools/dsp/ResamplingContainer/Dependencies/WDL"]
+notice = ["wclap/licenses/WDL.txt"]
+
+[[component]]
+name = "Eigen"
+license = "MPL-2.0"
+url = "https://gitlab.com/libeigen/eigen"
+paths = ["eigen/Eigen", "eigen/unsupported"]
+notice = ["eigen/COPYING.MPL2"]
+
+[[component]]
+name = "KISS FFT, in Eigen"
+license = "BSD-3-Clause"
+url = "https://github.com/mborgerding/kissfft"
+copyright = ["Copyright (c) 2003-2010, Mark Borgerding. All rights reserved."]
+paths = ["eigen/unsupported/Eigen/src/FFT/kissfft_impl.h"]
+notice = ["kit:licenses/BSD-3-Clause.txt"]
+
+[[component]]
+name = "JSON for Modern C++"
+license = "MIT"
+url = "https://github.com/nlohmann/json"
+copyright = ["Copyright (c) 2013-2025 Niels Lohmann"]
+paths = ["NeuralAmpModelerCore/Dependencies/nlohmann"]
+notice = ["kit:licenses/MIT.txt"]
+
+[[component]]
+name = "stb_textedit"
+license = "MIT OR Unlicense"
+url = "https://github.com/nothings/stb"
+copyright = ["Copyright (c) 2017 Sean Barrett"]
+paths = ["iPlug2/Dependencies/IGraphics/STB"]
+notice = ["kit:licenses/MIT.txt"]
+
+[[component]]
+name = "stb_image, stb_truetype"
+license = "LicenseRef-Public-Domain"
+url = "https://github.com/nothings/stb"
+paths = ["iPlug2/Dependencies/IGraphics/NanoVG/src/stb_image.h", "iPlug2/Dependencies/IGraphics/NanoVG/src/stb_truetype.h"]
+notice = ["wclap/licenses/stb.txt"]
+
+[[component]]
+name = "Pictures of Neural Amp Modeler's editor"
+kind = "artwork"
+license = "MIT"
+paths = ["NeuralAmpModeler/resources/img"]
+notice = ["LICENSE"]
+
+[[component]]
+name = "Roboto"
+kind = "font"
+license = "Apache-2.0"
+url = "https://github.com/googlefonts/roboto-classic"
+copyright = ["Font data copyright Google 2012"]
+paths = ["NeuralAmpModeler/resources/fonts/Roboto-Regular.ttf"]
+notice = ["kit:licenses/Apache-2.0.txt"]
+
+[[component]]
+name = "Michroma"
+kind = "font"
+license = "OFL-1.1"
+url = "https://github.com/googlefonts/Michroma-font"
+copyright = ["Copyright 2011 The Michroma Project Authors (https://github.com/googlefonts/Michroma-font)"]
+paths = ["NeuralAmpModeler/resources/fonts/Michroma-Regular.ttf"]
+notice = ["kit:licenses/fonts/OFL-1.1.txt"]

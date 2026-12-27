@@ -6,7 +6,9 @@
 #include <limits>
 #include <utility>
 
-#include "Colors.h"
+#ifndef NO_IGRAPHICS
+  #include "Colors.h"
+#endif
 #include "../NeuralAmpModelerCore/NAM/activations.h"
 #include "../NeuralAmpModelerCore/NAM/get_dsp.h"
 // clang-format off
@@ -17,13 +19,47 @@
 // clang-format on
 #include "architecture.hpp"
 
-#include "NeuralAmpModelerControls.h"
+#ifndef NO_IGRAPHICS
+  #include "NeuralAmpModelerControls.h"
+#endif
 
 using namespace iplug;
+#ifndef NO_IGRAPHICS
 using namespace igraphics;
+#endif
 
 const double kDCBlockerFrequency = 5.0;
 
+// What the core library takes from a damaged file without a word.
+static void _CheckModelData(const nam::dspData& data)
+{
+  if (!std::all_of(data.weights.begin(), data.weights.end(), [](float w) { return std::isfinite(w); }))
+    throw std::runtime_error("The model has weights that aren't finite numbers.");
+  // Zero and less mean unknown
+  if (data.expected_sample_rate > 0.0 && (data.expected_sample_rate < 1000.0 || data.expected_sample_rate > 768000.0))
+    throw std::runtime_error("The model's sample rate is out of range.");
+  if (data.architecture == "LSTM")
+  {
+    const auto get = [&](const char* key, double other) { return data.config.value(key, other); };
+    const double layers = get("num_layers", 0), in = get("input_size", 0), hidden = get("hidden_size", 0);
+    const double perLayer = 4.0 * hidden * (hidden + 1.0) + 2.0 * hidden; // Plus the first one's inputs and the others'
+    const double needed = layers < 1.0 ? 0.0
+                                       : layers * perLayer + 4.0 * hidden * (in + (layers - 1.0) * hidden)
+                                           + get("out_channels", 1) * (hidden + 1.0);
+    if (static_cast<double>(data.weights.size()) < needed)
+      throw std::runtime_error("The model has too few weights.");
+  }
+}
+
+// A damaged model can give anything. In a filter, a value that isn't a number would stay for good.
+static void _KeepFinite(iplug::sample* const* channels, const size_t numChannels, const size_t numFrames)
+{
+  for (size_t c = 0; c < numChannels; c++)
+    for (size_t s = 0; s < numFrames; s++)
+      channels[c][s] = std::isfinite(channels[c][s]) ? std::clamp(channels[c][s], -1.0e6, 1.0e6) : 0.0;
+}
+
+#ifndef NO_IGRAPHICS
 // Styles
 const IVColorSpec colorSpec{
   DEFAULT_BGCOLOR, // Background
@@ -70,6 +106,7 @@ EMsgBoxResult _ShowMessageBox(iplug::igraphics::IGraphics* pGraphics, const char
   return pGraphics->ShowMessageBox(str, caption, type);
 #endif
 }
+#endif // NO_IGRAPHICS
 
 const std::string kCalibrateInputParamName = "CalibrateInput";
 const bool kDefaultCalibrateInput = false;
@@ -100,6 +137,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
   mNoiseGateTrigger.AddListener(&mNoiseGateGain);
   mNoiseGateTrigger.AddListener(&mNoiseGateGainRight);
 
+#ifndef NO_IGRAPHICS
   mMakeGraphicsFunc = [&]() {
 
 #ifdef OS_IOS
@@ -196,6 +234,10 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
           ss << "Failed to load NAM model. Message:\n\n" << msg;
           _ShowMessageBox(GetUI(), ss.str().c_str(), "Failed to load model!", kMB_OK);
         }
+#ifdef WCLAP_IPLUG
+        else
+          SendMessageToModule(kMsgTagLoadModel, kNoTag, fileName.GetLength(), fileName.Get());
+#endif
         std::cout << "Loaded: " << fileName.Get() << std::endl;
       }
     };
@@ -211,6 +253,10 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
           message << "Failed to load cab file " << fileName.Get() << ":\n" << error;
           _ShowMessageBox(GetUI(), message.str().c_str(), "Failed to load cab!", kMB_OK);
         }
+#ifdef WCLAP_IPLUG
+        else
+          SendMessageToModule(kMsgTagLoadCab, kNoTag, fileName.GetLength(), fileName.Get());
+#endif
       }
     };
 
@@ -312,6 +358,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     // pGraphics->GetControlWithTag(kCtrlTagOutNorm)->SetMouseEventsWhenDisabled(false);
     // pGraphics->GetControlWithTag(kCtrlTagCalibrateInput)->SetMouseEventsWhenDisabled(false);
   };
+#endif // NO_IGRAPHICS
 }
 
 void NeuralAmpModeler::ProcessBlock(iplug::sample** inputs, iplug::sample** outputs, int nFrames)
@@ -357,21 +404,14 @@ void NeuralAmpModeler::_ProcessBlock(iplug::sample** inputs, iplug::sample** out
   sample** triggerOutput = modelInput;
   if (noiseGateActive)
   {
-    const double time = 0.01;
-    const double threshold = GetParam(kNoiseGateThreshold)->Value(); // GetParam...
-    const double ratio = 0.1; // Quadratic...
-    const double openTime = 0.005;
-    const double holdTime = 0.01;
-    const double closeTime = 0.05;
-    const dsp::noise_gate::TriggerParams triggerParams(time, threshold, ratio, openTime, holdTime, closeTime);
-    mNoiseGateTrigger.SetParams(triggerParams);
-    mNoiseGateTrigger.SetSampleRate(sampleRate);
+    _SetNoiseGateParams(sampleRate);
     triggerOutput = mNoiseGateTrigger.Process(modelInput, 1, numFrames);
   }
 
   if (mModel != nullptr)
   {
     mModel->process(triggerOutput, modelOutput, nFrames);
+    _KeepFinite(modelOutput, numModelOutputs, numFrames);
   }
   else
   {
@@ -414,6 +454,7 @@ void NeuralAmpModeler::_ProcessBlock(iplug::sample** inputs, iplug::sample** out
       if (numModelOutputs == 2)
         mCab.right->process(toneStackOutPointers + 1, cabinetOutputPointers + 1, nFrames);
     }
+    _KeepFinite(cabinetOutputPointers, numOutputChannels, numFrames);
     cabPointers = cabinetOutputPointers;
   }
 
@@ -441,8 +482,38 @@ void NeuralAmpModeler::OnReset()
   // If there is a model or cab loaded, they need to be checked for resampling.
   _ResetModelAndCab(sampleRate);
   mToneStack->Reset(sampleRate, kMaxInternalBlockSize);
+  _PrepareGateAndFilters();
   mCabEnabled = GetParam(kCabToggle)->Bool();
   _UpdateLatencyAndTail();
+}
+
+void NeuralAmpModeler::_SetNoiseGateParams(const double sampleRate)
+{
+  const double time = 0.01;
+  const double threshold = GetParam(kNoiseGateThreshold)->Value(); // GetParam...
+  const double ratio = 0.1; // Quadratic...
+  const double openTime = 0.005;
+  const double holdTime = 0.01;
+  const double closeTime = 0.05;
+  const dsp::noise_gate::TriggerParams triggerParams(time, threshold, ratio, openTime, holdTime, closeTime);
+  mNoiseGateTrigger.SetParams(triggerParams);
+  mNoiseGateTrigger.SetSampleRate(sampleRate);
+}
+
+void NeuralAmpModeler::_PrepareGateAndFilters()
+{
+  mCabinetInput.fill(0.0);
+  sample* silence[]{mCabinetInput.data(), mCabinetInput.data()};
+  const size_t numModelOutputs = mModel != nullptr ? mModel->NumOutputChannels() : 1;
+  const size_t numCabOutputs = mCab.model != nullptr ? mCab.model->NumOutputChannels() : 1;
+
+  _SetNoiseGateParams(GetSampleRate()); // They decide where the gate starts
+  mNoiseGateTrigger.Process(silence, 1, kMaxInternalBlockSize);
+  mNoiseGateGain.Process(silence, 1, kMaxInternalBlockSize);
+  mNoiseGateGainRight.Process(silence, 1, kMaxInternalBlockSize);
+  mToneStack->Process(silence, (int)numModelOutputs, kMaxInternalBlockSize);
+  mHighPass.SetParams(recursive_linear_filter::HighPassParams(GetSampleRate(), kDCBlockerFrequency));
+  mHighPass.Process(silence, std::max(numModelOutputs, numCabOutputs), kMaxInternalBlockSize);
 }
 
 void NeuralAmpModeler::OnIdle()
@@ -450,6 +521,11 @@ void NeuralAmpModeler::OnIdle()
   mInputSender.TransmitData(*this);
   mOutputSender.TransmitData(*this);
   _ApplySlimParamToLoadedNAMs();
+  _DeleteRetired();
+#ifndef NO_IGRAPHICS
+  #ifdef WCLAP_IPLUG
+  _ApplyDSPStaging(); // The editor's plugin processes nothing
+  #endif
 
   if (mNewModelLoadedInDSP)
   {
@@ -476,6 +552,7 @@ void NeuralAmpModeler::OnIdle()
       mModelCleared = false;
     }
   }
+#endif // NO_IGRAPHICS
 }
 
 bool NeuralAmpModeler::SerializeState(IByteChunk& chunk) const
@@ -513,6 +590,14 @@ int NeuralAmpModeler::UnserializeState(const IByteChunk& chunk, int startPos)
     return _UnserializeStateWithUnknownVersion(chunk, startPos);
   }
 }
+
+#ifdef WCLAP_IPLUG
+void NeuralAmpModeler::ListSessionFiles(std::vector<std::string>& files) const
+{
+  const std::lock_guard lock(mDSPStagingMutex);
+  files = {mNAMPath.Get(), mCabPath.Get()};
+}
+#endif
 
 void NeuralAmpModeler::OnUIOpen()
 {
@@ -561,7 +646,9 @@ void NeuralAmpModeler::OnParamChange(int paramIdx)
     case kToneTreble: mToneStackDirty = true; break;
     case kSlim:
       mSlimDirty = true;
+#ifndef WCLAP_IPLUG // This can be the audio thread. OnIdle() does it
       _ApplySlimParamToLoadedNAMs();
+#endif
       break;
     default: break;
   }
@@ -569,6 +656,7 @@ void NeuralAmpModeler::OnParamChange(int paramIdx)
 
 void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
 {
+#ifndef NO_IGRAPHICS
   if (auto pGraphics = GetUI())
   {
     bool active = GetParam(paramIdx)->Bool();
@@ -583,6 +671,7 @@ void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
       default: break;
     }
   }
+#endif
 }
 
 bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
@@ -607,6 +696,11 @@ bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const vo
       mShouldRemoveCab = true;
       return true;
     }
+#ifdef WCLAP_IPLUG
+    case kMsgTagLoadModel: _StageModel(WDL_String((const char*)pData, dataSize)); return true;
+    case kMsgTagLoadCab: _StageCab(WDL_String((const char*)pData, dataSize)); return true;
+#endif
+#ifndef NO_IGRAPHICS
     case kMsgTagHighlightColor:
     {
       mHighLightColor.Set((const char*)pData);
@@ -629,6 +723,7 @@ bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const vo
 
       return true;
     }
+#endif
     default: return false;
   }
 }
@@ -637,8 +732,6 @@ bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const vo
 
 void NeuralAmpModeler::_ApplyDSPStaging()
 {
-  std::unique_ptr<ResamplingNAM> retiredModel;
-  Cabinet retiredCab;
   bool modelChanged = false, cabChanged = false;
   {
     // The audio thread keeps using the current modules if a publisher holds the lock.
@@ -646,17 +739,17 @@ void NeuralAmpModeler::_ApplyDSPStaging()
     if (lock.owns_lock())
     {
       // A staged replacement takes precedence over an earlier clear request.
-      if (mStagedModel != nullptr || mShouldRemoveModel)
+      if (mRetiredModel == nullptr && (mStagedModel != nullptr || mShouldRemoveModel))
       {
-        retiredModel = std::exchange(mModel, std::move(mStagedModel));
+        mRetiredModel = std::exchange(mModel, std::move(mStagedModel));
         mShouldRemoveModel = false;
         mNewModelLoadedInDSP = mModel != nullptr;
         mModelCleared = mModel == nullptr;
         modelChanged = true;
       }
-      if (mStagedCab.model != nullptr || mShouldRemoveCab)
+      if (mRetiredCab.model == nullptr && (mStagedCab.model != nullptr || mShouldRemoveCab))
       {
-        std::swap(retiredCab, mCab);
+        std::swap(mRetiredCab, mCab);
         mCab = std::exchange(mStagedCab, {});
         mShouldRemoveCab = false;
         cabChanged = true;
@@ -678,6 +771,15 @@ void NeuralAmpModeler::_ApplyDSPStaging()
     _SetOutputGain();
     _UpdateLatencyAndTail();
   }
+}
+
+void NeuralAmpModeler::_DeleteRetired()
+{
+  std::unique_ptr<ResamplingNAM> model;
+  Cabinet cab;
+  const std::lock_guard lock(mDSPStagingMutex);
+  std::swap(model, mRetiredModel);
+  std::swap(cab, mRetiredCab);
 }
 
 void NeuralAmpModeler::_FallbackDSP(iplug::sample** inputs, iplug::sample** outputs, const size_t numChannels,
@@ -782,7 +884,9 @@ std::string NeuralAmpModeler::_StageModel(const WDL_String& modelPath)
   try
   {
     auto dspPath = std::filesystem::u8path(modelPath.Get());
-    std::unique_ptr<nam::DSP> model = nam::get_dsp(dspPath);
+    nam::dspData config;
+    std::unique_ptr<nam::DSP> model = nam::get_dsp(dspPath, config);
+    _CheckModelData(config);
 
     // Support mono-input models with mono or stereo output.
     if (model->NumInputChannels() != 1)
@@ -815,7 +919,7 @@ std::string NeuralAmpModeler::_StageModel(const WDL_String& modelPath)
     }
     SendControlMsgFromDelegate(kCtrlTagModelFileBrowser, kMsgTagLoadedModel, modelPath.GetLength(), modelPath.Get());
   }
-  catch (const std::runtime_error& e)
+  catch (const std::exception& e) // Also those of the JSON library and too large sizes
   {
     SendControlMsgFromDelegate(kCtrlTagModelFileBrowser, kMsgTagLoadFailed);
     std::cerr << "Failed to read DSP module" << std::endl;
@@ -833,6 +937,7 @@ std::string NeuralAmpModeler::_StageCab(const WDL_String& cabPath)
     const auto path = std::filesystem::u8path(cabPath.Get());
     nam::dspData config;
     auto model = nam::get_dsp(path, config);
+    _CheckModelData(config);
     if (model->NumInputChannels() != 1 || model->NumOutputChannels() < 1 || model->NumOutputChannels() > 2)
       throw std::runtime_error("Cab model must have 1 input and 1 or 2 output channels.");
 
@@ -890,11 +995,13 @@ void NeuralAmpModeler::_ProcessInput(iplug::sample** inputs, const size_t nFrame
 #ifndef APP_API
   gain /= static_cast<double>(nChansIn);
 #endif
+  // One sample that isn't a number would stay in the filters and models. 40 dB above full scale is still loud.
+  auto limited = [](double x) { return std::isfinite(x) ? std::clamp(x, -100.0, 100.0) : 0.0; };
   for (size_t s = 0; s < nFrames; s++)
-    mInputBuffer[s] = gain * inputs[0][s];
+    mInputBuffer[s] = gain * limited(inputs[0][s]);
   for (size_t c = 1; c < nChansIn; c++)
     for (size_t s = 0; s < nFrames; s++)
-      mInputBuffer[s] += gain * inputs[c][s];
+      mInputBuffer[s] += gain * limited(inputs[c][s]);
 }
 
 void NeuralAmpModeler::_ProcessOutput(iplug::sample** inputs, iplug::sample** outputs, const size_t nFrames,
@@ -909,13 +1016,16 @@ void NeuralAmpModeler::_ProcessOutput(iplug::sample** inputs, iplug::sample** ou
 #ifdef APP_API // Ensure valid output to interface
       outputs[cout][s] = std::clamp(gain * signal, -1.0, 1.0);
 #else
-      outputs[cout][s] = gain * signal;
+      // Hosts take samples from 40 dB above full scale on for a fault and mute them
+      constexpr double limit = 99.99999;
+      outputs[cout][s] = std::clamp(gain * signal, -limit, limit);
 #endif
     }
 }
 
 void NeuralAmpModeler::_UpdateControlsFromModel()
 {
+#ifndef NO_IGRAPHICS
   if (auto* pGraphics = GetUI())
   {
     ModelInfo modelInfo;
@@ -948,6 +1058,7 @@ void NeuralAmpModeler::_UpdateControlsFromModel()
     if (auto* pSlimIcon = pGraphics->GetControlWithTag(kCtrlTagSlimmableIcon))
       pSlimIcon->Hide(!slimmable);
   }
+#endif
 }
 
 void NeuralAmpModeler::_UpdateLatencyAndTail()

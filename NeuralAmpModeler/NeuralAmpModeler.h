@@ -8,7 +8,9 @@
 #include "../AudioDSPTools/dsp/dsp.h"
 #include "ResamplingNAM.h"
 
-#include "Colors.h"
+#ifndef NO_IGRAPHICS
+  #include "Colors.h"
+#endif
 #include "ToneStack.h"
 
 #include "IPlug_include_in_plug_hdr.h"
@@ -75,6 +77,11 @@ enum EMsgTags
   kMsgTagClearModel = 0,
   kMsgTagClearCab,
   kMsgTagHighlightColor,
+#ifdef WCLAP_IPLUG
+  // The editor has checked this file, the module loads it, too
+  kMsgTagLoadModel,
+  kMsgTagLoadCab,
+#endif
   // The following tags are from DSP -> UI
   kMsgTagLoadFailed,
   kMsgTagLoadedModel,
@@ -99,6 +106,9 @@ public:
   void OnParamChange(int paramIdx) override;
   void OnParamChangeUI(int paramIdx, iplug::EParamSource source) override;
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
+#ifdef WCLAP_IPLUG
+  void ListSessionFiles(std::vector<std::string>& files) const override;
+#endif
 
 private:
   static constexpr int kMaxInternalBlockSize = 2048;
@@ -126,6 +136,11 @@ private:
                       const size_t nChansOut);
   // Resetting for the model and cab, called by OnReset
   void _ResetModelAndCab(const double sampleRate);
+  void _SetNoiseGateParams(const double sampleRate);
+  // Lets the gate and the filters allocate their buffers now instead of in the first block.
+  void _PrepareGateAndFilters();
+  // Deletes what the audio thread has taken out of use.
+  void _DeleteRetired();
 
   void _SetInputGain();
   void _SetOutputGain();
@@ -187,6 +202,9 @@ private:
   std::atomic<double> mDSPStagingSampleRate{iplug::DEFAULT_SAMPLE_RATE};
   std::unique_ptr<ResamplingNAM> mStagedModel;
   Cabinet mStagedCab;
+  // What was replaced, until OnIdle() deletes it: the audio thread must not.
+  std::unique_ptr<ResamplingNAM> mRetiredModel;
+  Cabinet mRetiredCab;
   bool mShouldRemoveModel = false;
   bool mShouldRemoveCab = false;
 
@@ -207,7 +225,9 @@ private:
   // Path to the cab (.wav or .nam file). Keep IRPath in serialized state for compatibility.
   WDL_String mCabPath;
 
+#ifndef NO_IGRAPHICS
   WDL_String mHighLightColor{PluginColors::NAM_THEMECOLOR.ToColorCode()};
+#endif
 
   std::unordered_map<std::string, double> mNAMParams = {{"Input", 0.0}, {"Output", 0.0}};
 
