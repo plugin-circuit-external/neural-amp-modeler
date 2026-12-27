@@ -16,10 +16,13 @@ include("${CIRCUIT_FORGE}/cmake/circuit-forge-iplug.cmake")
 
 # The files of projects/NeuralAmpModeler-macOS.xcodeproj
 set(sources "${PLUGIN}/NeuralAmpModeler.cpp" "${PLUGIN}/ToneStack.cpp" "${DSP}/dsp.cpp" "${DSP}/NoiseGate.cpp" "${DSP}/RecursiveLinearFilter.cpp")
-foreach(name activations container conv1d convnet dsp get_dsp linear lstm nam_file ring_buffer sequential util wav
-        wavenet/a2_fast wavenet/model wavenet/slimmable)
+foreach(name activations container get_dsp linear lstm nam_file ring_buffer sequential util wav
+        wavenet/a2_fast wavenet/model)
     list(APPEND sources "${NAM}/${name}.cpp")
 endforeach()
+# Changed for this port, see NOTES.md
+set(CHANGED_NAM "${CMAKE_CURRENT_LIST_DIR}/NAM")
+list(APPEND sources "${CHANGED_NAM}/conv1d.cpp" "${CHANGED_NAM}/convnet.cpp" "${CHANGED_NAM}/dsp.cpp" "${CHANGED_NAM}/wavenet/slimmable.cpp")
 
 add_executable(nam ${sources})
 set(BUNDLE "${CMAKE_BINARY_DIR}/neural-amp-modeler.wclap")

@@ -790,6 +790,8 @@ void NeuralAmpModeler::_DeleteRetired()
   const std::lock_guard lock(mDSPStagingMutex);
   std::swap(model, mRetiredModel);
   std::swap(cab, mRetiredCab);
+  if (mModel != nullptr)
+    mModel->DeleteRetired();
 }
 
 void NeuralAmpModeler::_FallbackDSP(iplug::sample** inputs, iplug::sample** outputs, const size_t numChannels,

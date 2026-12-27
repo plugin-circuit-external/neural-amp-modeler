@@ -23,6 +23,7 @@ using iplug::DEFAULT_BLOCK_SIZE;
 #include "../AudioDSPTools/dsp/ResamplingContainer/ResamplingContainer.h"
 #include "../NeuralAmpModelerCore/NAM/dsp.h"
 #include "../NeuralAmpModelerCore/NAM/slimmable.h"
+#include "../wclap/NAM/retiring.h"
 
 // Get the sample rate of a NAM model.
 // Sometimes, the model doesn't know its own sample rate; this wrapper guesses 48k based on the way that most
@@ -133,7 +134,7 @@ public:
         buffer->assign(maxEncapsulatedBlockSize, 0.0);
   };
 
-  // Silence what is in the model, as after Reset(). It doesn't allocate, except for a ConvNet, which always does.
+  // Silence what is in the model, as after Reset(). It doesn't allocate.
   void Clear()
   {
     if (NeedToResample())
@@ -158,6 +159,13 @@ public:
   const nam::SlimmableModel* GetSlimmableModel() const
   {
     return dynamic_cast<const nam::SlimmableModel*>(mEncapsulated.get());
+  }
+
+  // Free what the model has replaced. Not on the audio thread.
+  void DeleteRetired()
+  {
+    if (auto* model = dynamic_cast<nam::RetiringModel*>(mEncapsulated.get()))
+      model->DeleteRetired();
   }
 
 private:

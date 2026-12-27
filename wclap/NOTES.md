@@ -26,15 +26,19 @@ A session carries the model and the impulse response themselves, not only their 
 - The browser can't list a folder. The arrows and the menu beside a name go through the files chosen since the last loaded state; several can be chosen at once.
 - The about box says "WASM WEB" for the plugin format.
 
+NeuralAmpModelerCore is a submodule and unchanged. These files of it are compiled from `wclap/NAM` instead, so that nothing is allocated or freed while playing. They sound the same to the last bit.
+
+- `convnet.cpp`, `convnet.h`: a ConvNet's matrices get their size in the reset. The original allocated them in every block.
+- `wavenet/slimmable.cpp`, `wavenet/slimmable.h`: the model that Slim replaces goes to a slot, which `OnIdle()` empties through the interface in `retiring.h`. The original deleted it in `process`.
+- `conv1d.cpp`, `dsp.cpp`: the matrix products of very wide models (128 channels, but not yet 64) go through `product.h`, as Eigen takes memory from the heap for them.
+
 Parameters, ids and the plugin's part of the state are the original's.
 
 ## What to know
 
 - The host's `reset` only clears the sound and doesn't allocate. It takes 0.1 to 0.3 ms with WaveNet models and with impulse responses of 10 s. LSTM models, models with a model for the
   condition and sequences of models can only be cleared by playing silence: 0.4 to 3 ms for those tried. `activate` prepares everything anew and allocates.
-- Slim with a slimmable WaveNet: the new model is made in `OnIdle()`, but the core library deletes the old one in `process`, on the audio thread, as in the original. Containers of
-  several models only switch. Changing that would need changes in the core library.
-- ConvNet models allocate in every block, as in the original's core library.
+- With a slimmable WaveNet, a new size waits until `OnIdle()` has deleted the model it replaced before. Containers of several models only switch.
 - Not tested: the page in a native host, long sessions. Nobody has listened to it.
 
 ## Licences in the source tree

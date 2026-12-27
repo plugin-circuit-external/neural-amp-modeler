@@ -51,6 +51,15 @@ paths = ["NeuralAmpModelerCore/Dependencies/nlohmann"]
 notice = ["kit:licenses/MIT.txt"]
 
 [[component]]
+name = "NeuralAmpModelerCore"
+license = "MIT"
+url = "https://github.com/sdatkinson/NeuralAmpModelerCore"
+copyright = ["Copyright (c) 2023 Steven Atkinson"]
+note = "some files changed, in wclap/NAM"
+paths = ["NeuralAmpModelerCore/NAM", "wclap/NAM"]
+notice = ["NeuralAmpModelerCore/LICENSE"]
+
+[[component]]
 name = "stb_textedit"
 license = "MIT OR Unlicense"
 url = "https://github.com/nothings/stb"
