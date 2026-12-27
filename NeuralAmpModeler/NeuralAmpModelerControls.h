@@ -515,6 +515,8 @@ public:
       }
       break;
       case kMsgTagNoFile:
+        ClearPathList(); // the files of the state before are gone
+        SetupMenu();
         mFileNameControl->SetLabelAndTooltip(mDefaultLabelStr.Get());
         SetBrowserState(NAMBrowserState::Empty);
         break;
