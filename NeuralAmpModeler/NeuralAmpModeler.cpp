@@ -18,6 +18,7 @@
 #include "IPlug_include_in_plug_src.h"
 // clang-format on
 #include "architecture.hpp"
+#include "CheckModel.h"
 
 #ifndef NO_IGRAPHICS
   #include "NeuralAmpModelerControls.h"
@@ -29,27 +30,6 @@ using namespace igraphics;
 #endif
 
 const double kDCBlockerFrequency = 5.0;
-
-// What the core library takes from a damaged file without a word.
-static void _CheckModelData(const nam::dspData& data)
-{
-  if (!std::all_of(data.weights.begin(), data.weights.end(), [](float w) { return std::isfinite(w); }))
-    throw std::runtime_error("The model has weights that aren't finite numbers.");
-  // Zero and less mean unknown
-  if (data.expected_sample_rate > 0.0 && (data.expected_sample_rate < 1000.0 || data.expected_sample_rate > 768000.0))
-    throw std::runtime_error("The model's sample rate is out of range.");
-  if (data.architecture == "LSTM")
-  {
-    const auto get = [&](const char* key, double other) { return data.config.value(key, other); };
-    const double layers = get("num_layers", 0), in = get("input_size", 0), hidden = get("hidden_size", 0);
-    const double perLayer = 4.0 * hidden * (hidden + 1.0) + 2.0 * hidden; // Plus the first one's inputs and the others'
-    const double needed = layers < 1.0 ? 0.0
-                                       : layers * perLayer + 4.0 * hidden * (in + (layers - 1.0) * hidden)
-                                           + get("out_channels", 1) * (hidden + 1.0);
-    if (static_cast<double>(data.weights.size()) < needed)
-      throw std::runtime_error("The model has too few weights.");
-  }
-}
 
 // A damaged model can give anything. In a filter, a value that isn't a number would stay for good.
 static void _KeepFinite(iplug::sample* const* channels, const size_t numChannels, const size_t numFrames)
@@ -418,16 +398,18 @@ void NeuralAmpModeler::_ProcessBlock(iplug::sample** inputs, iplug::sample** out
     _FallbackDSP(triggerOutput, modelOutput, 1, numFrames); // Fallback is mono-mono
   }
   // Apply the same input-triggered gate envelope to both amp output channels.
-  sample* gateGainPointers[]{modelOutput[0], modelOutput[1]};
+  // The filters always get two channels, a mono one twice: they allocate when the number changes.
+  sample* gateGainPointers[]{modelOutput[0], modelOutput[numModelOutputs - 1]};
   if (noiseGateActive)
   {
     gateGainPointers[0] = mNoiseGateGain.Process(modelOutput, 1, numFrames)[0];
+    gateGainPointers[1] = gateGainPointers[0];
     if (numModelOutputs == 2)
       gateGainPointers[1] = mNoiseGateGainRight.Process(modelOutput + 1, 1, numFrames)[0];
   }
 
   sample** toneStackOutPointers = (toneStackActive && mToneStack != nullptr)
-                                    ? mToneStack->Process(gateGainPointers, numModelOutputs, nFrames)
+                                    ? mToneStack->Process(gateGainPointers, kMaxNumChannelsInternal, nFrames)
                                     : gateGainPointers;
 
   size_t numOutputChannels = numModelOutputs;
@@ -462,7 +444,8 @@ void NeuralAmpModeler::_ProcessBlock(iplug::sample** inputs, iplug::sample** out
   const double highPassCutoffFreq = kDCBlockerFrequency;
   const recursive_linear_filter::HighPassParams highPassParams(sampleRate, highPassCutoffFreq);
   mHighPass.SetParams(highPassParams);
-  sample** hpfPointers = mHighPass.Process(cabPointers, numOutputChannels, numFrames);
+  sample* hpfInputs[]{cabPointers[0], cabPointers[numOutputChannels - 1]};
+  sample** hpfPointers = mHighPass.Process(hpfInputs, kMaxNumChannelsInternal, numFrames);
 
   // restore previous floating point state
   std::feupdateenv(&fe_state);
@@ -483,6 +466,7 @@ void NeuralAmpModeler::OnReset()
   _ResetModelAndCab(sampleRate);
   mToneStack->Reset(sampleRate, kMaxInternalBlockSize);
   _PrepareGateAndFilters();
+  _ClearGateAndFilters();
   mCabEnabled = GetParam(kCabToggle)->Bool();
   _UpdateLatencyAndTail();
 }
@@ -504,17 +488,43 @@ void NeuralAmpModeler::_PrepareGateAndFilters()
 {
   mCabinetInput.fill(0.0);
   sample* silence[]{mCabinetInput.data(), mCabinetInput.data()};
-  const size_t numModelOutputs = mModel != nullptr ? mModel->NumOutputChannels() : 1;
-  const size_t numCabOutputs = mCab.model != nullptr ? mCab.model->NumOutputChannels() : 1;
 
   _SetNoiseGateParams(GetSampleRate()); // They decide where the gate starts
   mNoiseGateTrigger.Process(silence, 1, kMaxInternalBlockSize);
   mNoiseGateGain.Process(silence, 1, kMaxInternalBlockSize);
   mNoiseGateGainRight.Process(silence, 1, kMaxInternalBlockSize);
-  mToneStack->Process(silence, (int)numModelOutputs, kMaxInternalBlockSize);
+  mToneStack->Process(silence, kMaxNumChannelsInternal, kMaxInternalBlockSize);
   mHighPass.SetParams(recursive_linear_filter::HighPassParams(GetSampleRate(), kDCBlockerFrequency));
-  mHighPass.Process(silence, std::max(numModelOutputs, numCabOutputs), kMaxInternalBlockSize);
+  mHighPass.Process(silence, kMaxNumChannelsInternal, kMaxInternalBlockSize);
 }
+
+void NeuralAmpModeler::_ClearGateAndFilters()
+{
+  // The trigger's state is its own. With no time to wait for, silence brings it to where it starts.
+  const double threshold = GetParam(kNoiseGateThreshold)->Value();
+  mNoiseGateTrigger.SetParams(dsp::noise_gate::TriggerParams(1.0e-9, threshold, 0.1, 1.0e-9, 0.0, 1.0e-9));
+  mCabinetInput.fill(0.0);
+  sample* silence[]{mCabinetInput.data()};
+  mNoiseGateTrigger.Process(silence, 1, 256);
+  _SetNoiseGateParams(GetSampleRate());
+
+  mToneStack->Clear();
+  mHighPass.Clear();
+}
+
+#ifdef WCLAP_IPLUG
+void NeuralAmpModeler::OnHostReset()
+{
+  // On the audio thread, which owns these. What is staged is still silent.
+  if (mModel != nullptr)
+    mModel->Clear();
+  if (mCab.model != nullptr)
+    mCab.model->Clear();
+  if (mCab.right != nullptr)
+    mCab.right->Clear();
+  _ClearGateAndFilters();
+}
+#endif
 
 void NeuralAmpModeler::OnIdle()
 {
@@ -872,7 +882,16 @@ void NeuralAmpModeler::_ApplySlimParamToLoadedNAMs()
     if (p == nullptr)
       return;
     if (nam::SlimmableModel* s = p->GetSlimmableModel())
-      s->SetSlimmableSize(v);
+    {
+      try
+      {
+        s->SetSlimmableSize(v);
+      }
+      catch (const std::exception& e) // Some models only work in full size
+      {
+        std::cerr << "Failed to slim the model: " << e.what() << std::endl;
+      }
+    }
   };
   apply(mModel.get());
   apply(mStagedModel.get());
@@ -885,8 +904,8 @@ std::string NeuralAmpModeler::_StageModel(const WDL_String& modelPath)
   {
     auto dspPath = std::filesystem::u8path(modelPath.Get());
     nam::dspData config;
-    std::unique_ptr<nam::DSP> model = nam::get_dsp(dspPath, config);
-    _CheckModelData(config);
+    check_model::ModelFacts facts;
+    std::unique_ptr<nam::DSP> model = check_model::Load(dspPath, config, facts);
 
     // Support mono-input models with mono or stereo output.
     if (model->NumInputChannels() != 1)
@@ -900,7 +919,7 @@ std::string NeuralAmpModeler::_StageModel(const WDL_String& modelPath)
     }
 
     const double sampleRate = mDSPStagingSampleRate.load();
-    auto staged = std::make_unique<ResamplingNAM>(std::move(model), sampleRate);
+    auto staged = std::make_unique<ResamplingNAM>(std::move(model), sampleRate, facts.runToClear, facts.history);
     auto* slimmable = staged->GetSlimmableModel();
     const double slim = GetParam(kSlim)->Value();
     if (slimmable != nullptr)
@@ -936,19 +955,20 @@ std::string NeuralAmpModeler::_StageCab(const WDL_String& cabPath)
     // Finish loading before publishing the model, so a failed load preserves the current cab and path.
     const auto path = std::filesystem::u8path(cabPath.Get());
     nam::dspData config;
-    auto model = nam::get_dsp(path, config);
-    _CheckModelData(config);
+    check_model::ModelFacts facts;
+    auto model = check_model::Load(path, config, facts);
     if (model->NumInputChannels() != 1 || model->NumOutputChannels() < 1 || model->NumOutputChannels() > 2)
       throw std::runtime_error("Cab model must have 1 input and 1 or 2 output channels.");
 
     const double sampleRate = mDSPStagingSampleRate.load();
     Cabinet staged;
-    staged.model = std::make_unique<ResamplingNAM>(std::move(model), sampleRate);
+    staged.model = std::make_unique<ResamplingNAM>(std::move(model), sampleRate, facts.runToClear, facts.history);
     if (staged.model->NumOutputChannels() == 1)
     {
       // Use the same decoded data so both instances match even if the file changes.
       // Prepare the right instance here so changing amp width needs no model loading in ProcessBlock.
-      staged.right = std::make_unique<ResamplingNAM>(nam::get_dsp(config), sampleRate);
+      staged.right =
+        std::make_unique<ResamplingNAM>(nam::get_dsp(config), sampleRate, facts.runToClear, facts.history);
     }
     auto extension = path.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
@@ -1018,7 +1038,8 @@ void NeuralAmpModeler::_ProcessOutput(iplug::sample** inputs, iplug::sample** ou
 #else
       // Hosts take samples from 40 dB above full scale on for a fault and mute them
       constexpr double limit = 99.99999;
-      outputs[cout][s] = std::clamp(gain * signal, -limit, limit);
+      const double output = gain * signal;
+      outputs[cout][s] = std::isfinite(output) ? std::clamp(output, -limit, limit) : 0.0;
 #endif
     }
 }

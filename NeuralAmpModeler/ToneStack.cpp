@@ -19,6 +19,13 @@ void dsp::tone_stack::BasicNamToneStack::Reset(const double sampleRate, const in
   SetParam("treble", mTrebleVal);
 }
 
+void dsp::tone_stack::BasicNamToneStack::Clear()
+{
+  mToneBass.Clear();
+  mToneMid.Clear();
+  mToneTreble.Clear();
+}
+
 void dsp::tone_stack::BasicNamToneStack::SetParam(const std::string name, const double val)
 {
   if (name == "bass")

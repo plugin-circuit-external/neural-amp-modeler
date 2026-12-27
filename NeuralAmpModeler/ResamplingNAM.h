@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "../iPlug2/IPlug/IPlugConstants.h"
 
@@ -40,27 +42,33 @@ class ResamplingNAM : public nam::DSP
 {
 public:
   // Resampling wrapper around the NAM models
-  ResamplingNAM(std::unique_ptr<nam::DSP> encapsulated, const double expected_sample_rate)
+  // :param runToClear: The model's prewarm() allocates, so Clear() runs it with silence
+  // :param history: How many samples the model remembers, for those that don't say
+  ResamplingNAM(std::unique_ptr<nam::DSP> encapsulated, const double expected_sample_rate, const bool runToClear,
+                const int64_t history)
   : nam::DSP(encapsulated->NumInputChannels(), encapsulated->NumOutputChannels(), expected_sample_rate)
   , mEncapsulated(std::move(encapsulated))
   , mSupportsArbitrarySampleRate(mEncapsulated->SupportsArbitrarySampleRate())
+  , mRunToClear(runToClear)
+  , mHistory(history)
   , mResampler(MakeResampler(NumInputChannels(), NumOutputChannels(), GetEncapsulatedSampleRate()))
   , mBlockProcessFunc(
       [this](NAM_SAMPLE** input, NAM_SAMPLE** output, int frames) { mEncapsulated->process(input, output, frames); })
   {
     // Get the other information from the encapsulated NAM so that we can tell the outside world about what we're
-    // holding.
+    // holding. Damaged files have levels that make the gain infinite.
+    auto limited = [](double dB) { return std::clamp(dB, -200.0, 200.0); };
     if (mEncapsulated->HasLoudness())
     {
-      SetLoudness(mEncapsulated->GetLoudness());
+      SetLoudness(limited(mEncapsulated->GetLoudness()));
     }
     if (mEncapsulated->HasInputLevel())
     {
-      SetInputLevel(mEncapsulated->GetInputLevel());
+      SetInputLevel(limited(mEncapsulated->GetInputLevel()));
     }
     if (mEncapsulated->HasOutputLevel())
     {
-      SetOutputLevel(mEncapsulated->GetOutputLevel());
+      SetOutputLevel(limited(mEncapsulated->GetOutputLevel()));
     }
 
     // And be ready
@@ -120,7 +128,28 @@ public:
         static_cast<int>(std::ceil(static_cast<double>(maxBlockSize) * modelSampleRate / sampleRate));
     }
     mEncapsulated->Reset(modelSampleRate, maxEncapsulatedBlockSize);
+    if (mRunToClear)
+      for (auto* buffer : {&mSilence, &mIgnored[0], &mIgnored[1]})
+        buffer->assign(maxEncapsulatedBlockSize, 0.0);
   };
+
+  // Silence what is in the model, as after Reset(). It doesn't allocate, except for a ConvNet, which always does.
+  void Clear()
+  {
+    if (NeedToResample())
+      std::visit([&](auto& resampler) { resampler.Reset(mExpectedSampleRate, mMaxExternalBlockSize); }, mResampler);
+    if (!mRunToClear)
+    {
+      mEncapsulated->prewarm();
+      return;
+    }
+    const int64_t reported = mEncapsulated->GetPrewarmSamples();
+    const int blockSize = static_cast<int>(mSilence.size());
+    NAM_SAMPLE* input[]{mSilence.data(), mSilence.data()};
+    NAM_SAMPLE* output[]{mIgnored[0].data(), mIgnored[1].data()};
+    for (int64_t remaining = reported > 0 ? reported : mHistory; remaining > 0; remaining -= blockSize)
+      mEncapsulated->process(input, output, blockSize);
+  }
 
   // So that we can let the world know if we're resampling (useful for debugging)
   double GetEncapsulatedSampleRate() const { return GetNAMSampleRate(mEncapsulated); };
@@ -159,6 +188,9 @@ private:
   // The encapsulated NAM
   std::unique_ptr<nam::DSP> mEncapsulated;
   const bool mSupportsArbitrarySampleRate;
+  const bool mRunToClear;
+  const int64_t mHistory;
+  std::vector<NAM_SAMPLE> mSilence, mIgnored[2];
   Resampler mResampler;
   std::function<void(NAM_SAMPLE**, NAM_SAMPLE**, int)> mBlockProcessFunc;
 

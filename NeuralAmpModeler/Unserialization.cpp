@@ -56,19 +56,32 @@ void NeuralAmpModeler::_UnserializeApplyConfig(nlohmann::json& config)
 
   const WDL_String modelPath(static_cast<std::string>(config["NAMPath"]).c_str());
   const WDL_String cabPath(static_cast<std::string>(config["IRPath"]).c_str());
-  {
-    const std::lock_guard lock(mDSPStagingMutex);
-    mNAMPath = modelPath;
-    mCabPath = cabPath;
-  }
-
   if (modelPath.GetLength())
   {
+    {
+      const std::lock_guard lock(mDSPStagingMutex);
+      mNAMPath = modelPath;
+    }
     _StageModel(modelPath);
+  }
+  else
+  {
+    // Otherwise the model from before would go on playing
+    OnMessage(kMsgTagClearModel, kNoTag, 0, nullptr);
+    SendControlMsgFromDelegate(kCtrlTagModelFileBrowser, kMsgTagNoFile);
   }
   if (cabPath.GetLength())
   {
+    {
+      const std::lock_guard lock(mDSPStagingMutex);
+      mCabPath = cabPath;
+    }
     _StageCab(cabPath);
+  }
+  else
+  {
+    OnMessage(kMsgTagClearCab, kNoTag, 0, nullptr);
+    SendControlMsgFromDelegate(kCtrlTagCabFileBrowser, kMsgTagNoFile);
   }
 }
 

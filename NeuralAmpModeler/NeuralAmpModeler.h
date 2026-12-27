@@ -86,6 +86,7 @@ enum EMsgTags
   kMsgTagLoadFailed,
   kMsgTagLoadedModel,
   kMsgTagLoadedCab,
+  kMsgTagNoFile,
   kNumMsgTags
 };
 
@@ -108,6 +109,7 @@ public:
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
 #ifdef WCLAP_IPLUG
   void ListSessionFiles(std::vector<std::string>& files) const override;
+  void OnHostReset() override;
 #endif
 
 private:
@@ -139,6 +141,8 @@ private:
   void _SetNoiseGateParams(const double sampleRate);
   // Lets the gate and the filters allocate their buffers now instead of in the first block.
   void _PrepareGateAndFilters();
+  // Silences them without allocating.
+  void _ClearGateAndFilters();
   // Deletes what the audio thread has taken out of use.
   void _DeleteRetired();
 
@@ -218,7 +222,7 @@ private:
   std::unique_ptr<dsp::tone_stack::AbstractToneStack> mToneStack;
 
   // Post-cab filters
-  recursive_linear_filter::HighPass mHighPass;
+  dsp::tone_stack::Clearable<recursive_linear_filter::HighPass> mHighPass;
 
   // Path to model's config.json or model.nam
   WDL_String mNAMPath;

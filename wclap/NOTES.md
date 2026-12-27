@@ -16,18 +16,25 @@ A session carries the model and the impulse response themselves, not only their 
 - Models and impulse responses that were replaced are deleted in `OnIdle()`, not on the audio thread. The Slim knob is applied there, too.
 - The gate and the filters allocate their buffers in `OnReset()` instead of in the first block.
 - A sample at the input that is no finite number counts as 0, and none is louder than +40 dBFS. What a model or impulse response gives is made finite before it gets to the filters,
-  and the output stays below +40 dBFS, too.
-- Damaged models are refused with a message: weights that aren't finite, a sample rate below 1 kHz or above 768 kHz, too few weights for an LSTM, sizes that can't be allocated.
-  The original crashes, reads past the end of the weights or stays silent.
-- The browser can't list a folder. The arrows and the menu beside a name go through the files that were chosen so far; several can be chosen at once.
+  and the output stays below +40 dBFS, too. The filters always get two channels, a mono signal twice, since they allocate when the number changes.
+- Damaged models are refused with a message. `CheckModel.h` goes through the file and the models inside of it before the core library builds anything: the number of weights, sizes, groups,
+  kernels, dilations, a PReLU's slopes and how they fit together, finite weights, the sample rate (1 to 768 kHz), the nesting. The original crashes, or reads and writes past the end of its memory.
+  Limits no real model is known to reach: 4096 channels, 2^20 samples of history, 8 models inside of each other.
+- A model's loudness, input and output level are limited to ±200 dB. Damaged ones made the gain infinite.
+- A state without a model or impulse response removes the one from before. In the original it goes on playing, though the state has no name for it.
+- After a reset nothing of the old sound is left. In the original the DC blocker, the gate and the tone stack keep theirs.
+- The browser can't list a folder. The arrows and the menu beside a name go through the files chosen since the last loaded state; several can be chosen at once.
 - The about box says "WASM WEB" for the plugin format.
 
 Parameters, ids and the plugin's part of the state are the original's.
 
 ## What to know
 
-- `reset` prepares the model anew, as in the original. It allocates and took up to 2.3 ms for the models tried.
-- A model with two outputs that is loaded while playing makes the filters allocate in one block, as in the original.
+- The host's `reset` only clears the sound and doesn't allocate. It takes 0.1 to 0.3 ms with WaveNet models and with impulse responses of 10 s. LSTM models, models with a model for the
+  condition and sequences of models can only be cleared by playing silence: 0.4 to 3 ms for those tried. `activate` prepares everything anew and allocates.
+- Slim with a slimmable WaveNet: the new model is made in `OnIdle()`, but the core library deletes the old one in `process`, on the audio thread, as in the original. Containers of
+  several models only switch. Changing that would need changes in the core library.
+- ConvNet models allocate in every block, as in the original's core library.
 - Not tested: the page in a native host, long sessions. Nobody has listened to it.
 
 ## Licences in the source tree
